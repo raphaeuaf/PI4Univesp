@@ -1,0 +1,394 @@
+// Tools > Board > select board: DOIT ESP32 DEVKIT V1
+
+// This library is automatically “installed” when we install the ESP32 add-on in our Arduino IDE.
+#include <WiFi.h>
+// The library needed to crate a web server
+#include <WebServer.h>
+// Voltimeter library
+#include <ZMPT101B.h>
+// Amperimeter library
+#include "ACS712.h"
+
+/* Put your SSID & Password */
+const char* ssid = "Vai Corinthians";  // Enter SSID here
+const char* password = "R@phasD0rfaAaAaA0000000";  // Enter Password here
+
+//const char* ssid = "Wifi";  // Enter SSID here
+//const char* password = "Wifi3#4@###@@@@";  // Enter Password here
+
+// Instantiate a web server
+WebServer server(80); // Port 80 for http request
+
+// Set the pin responsible to enable the relay module
+uint8_t load1Pin = 2;
+// THe level that activate the relay is LOW, so make it to stay previously in HIGH level
+bool load1Status = HIGH;
+
+// Configure ACS712
+// ADC Pin
+int pinACS = 35;
+// V/A (0.185=5A, 0.100=20A, 0.066=30A)
+float sensibACS = 0.066;
+// The more samples better
+int nSamples = 2000;
+float currentValue;
+float offsetACS;
+// This value is practical
+float complementOffSetACS = 0;
+
+// Another way to cnfigure ACS712, with its own library
+// Pin ADC, Reference tension, resolution, sensitivity V/A (0.185=5A, 0.100=20A, 0.066=30A)
+ACS712 ACS(35, 3.3, 4095, 66);
+// Calibration variable, must be fullfilled with value of the measured current with no power
+int calibration_factor = 0;
+float readACS;
+
+// Configure the voltimeter ZMPT101B module
+#define SENSITIVITY 500.0f
+
+// ZMPT101B sensor output connected to ADC pin 34
+// Voltage source frequency is 60Hz
+ZMPT101B voltageSensor(34, 60.0);
+float voltage;
+
+void setup() {
+  // Define the Pin load as output
+  pinMode(load1Pin, OUTPUT);
+  digitalWrite(load1Pin, HIGH);
+  pinMode(pinACS, INPUT);
+  voltageSensor.setSensitivity(SENSITIVITY);
+
+  calibration_factor = ACS.mA_AC();
+
+  // Initialize the serial communication at 115200 of baudrate
+  Serial.begin(115200);
+
+  // Configure the Wifi mode
+  WiFi.mode(WIFI_STA);
+  // Start the connection
+  WiFi.begin(ssid,password);
+  Serial.println("WiFi Connection Attempt");
+
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(400);
+    Serial.print(".");
+  }
+
+  Serial.println("");
+  Serial.print("Connected to WiFi Network with Name: ");
+  Serial.println(ssid);
+  Serial.print("IP Address for ESP32: ");
+  Serial.println(WiFi.localIP());
+
+  // Set API routes
+  server.on("/", handle_OnConnect);
+  server.on("/load1on", handle_load1on);
+  server.on("/load1off", handle_load1off);
+  server.on("/voltValue", handle_voltValue);
+  server.on("/currentValue", handle_currentValue);
+  server.on("/currentValueV2", handle_currentValueV2);
+  server.on("/currentValueV3", handle_currentValueV3);
+  server.onNotFound(handle_NotFound);
+  
+  server.begin();
+  Serial.println("HTTP server Has started");
+}
+
+void loop() {
+  // start the server handling the client
+  server.handleClient();
+
+  // Voltimeter
+  voltage = voltageSensor.getRmsVoltage();
+  //Serial.print("ZMPT101B: ");
+  //Serial.println(voltage);
+
+  // Amperimeter
+  //currentValue = readCurrent();
+  //Serial.print("ACS712: ");
+  //Serial.println(currentValue);
+
+  if(load1Status) {
+    digitalWrite(load1Pin, HIGH);
+  }
+  else {
+    digitalWrite(load1Pin, LOW);
+  }
+
+  //delay(1000);
+}
+
+float readCurrent() {
+
+  // Set a variable to store the sum of the squares
+  long squareSum = 0;
+  int readACS;
+
+  for (int i = 0; i < nSamples; i++) {
+    readACS += analogRead(pinACS);
+  }
+
+  readACS = readACS / nSamples;
+  // Make the read values into tension
+  float vReadACS = (readACS / 4095.0) * 3.3;
+
+  //if (vReadACS < 0) vReadACS = 0;
+
+  // Turn the volt value into current values
+  float currentInst = vReadACS / sensibACS;
+
+  squareSum = currentInst * currentInst;
+  // Calculate the average of the squares
+  float rootSquares = sqrt(squareSum);
+
+  return rootSquares - calibration_factor;
+}
+
+float readCurrentV2() {
+  float avg = 0;
+
+  for (int i = 0; i < 100; i++) {
+    avg += ACS.mA_AC();
+  }
+
+  float mA = ((avg / 100.0) - calibration_factor);
+  if (mA <= 5) mA = 0;
+
+  //Serial.print("ACS712 current: ");
+  //Serial.println(mA);
+
+  return mA;
+}
+
+void handle_OnConnect() {
+  load1Status = HIGH;
+  server.send(200, "text/html", SendHTML(load1Status));
+  // Use the line below to send a single message between double quotations in third argument
+  server.send(200, "text/html", "Load 1 is down");
+}
+
+void handle_load1on() {
+  load1Status = LOW;
+  Serial.println("Load 1 is up");
+  // The debugger had been complained that the syntax was incorrect according Json paramters
+  // so I tried "{'status': 'Load turned on'}" and it did not work too. That's why I'm using escape sign here \"
+  server.send(200, "text/plain", "{\"status\": \"Load 1 turned on\"}"); 
+}
+ 
+void handle_load1off() {
+  load1Status = HIGH;
+  Serial.println("Load 1 is down");
+  // The debugger had been complained that the syntax was incorrect according Json paramters
+  // so I tried "{'status': 'Load turned on'}" and it did not work too. That's why I'm using escape sign here \"
+  server.send(200, "text/plain", "{\"status\": \"Load 1 turned off\"}"); 
+}
+
+void handle_voltValue() {
+  String tensionNow = "";
+  tensionNow += voltage;
+  server.send(200, "text/plain", tensionNow); 
+}
+
+void handle_currentValue() {
+  String currentNow = "";
+  currentNow += readCurrent();
+  server.send(200, "text/plain", currentNow); 
+}
+
+void handle_currentValueV2() {
+  String currentNow = "";
+  currentNow += readCurrentV2();
+  server.send(200, "text/plain", currentNow); 
+}
+
+void handle_currentValueV3() {
+  float acsCalbrt = (ACS.mA_AC() - calibration_factor);
+  //Serial.print("load1Status:");
+  //Serial.println(load1Status);
+  //if ((acsCalbrt < 0) || (load1Status)) acsCalbrt = 0;
+  if (acsCalbrt < 0) acsCalbrt = 0;
+  String currentNow = "";
+  currentNow += acsCalbrt;
+  server.send(200, "text/plain", currentNow); 
+}
+
+void handle_NotFound(){
+  server.send(404, "text/plain", "Not found");
+}
+
+String SendHTML(uint8_t load1stat){
+  String htmlPage = "<!DOCTYPE html> <html>\n";
+  htmlPage += "<head><meta name='viewport' content='width=device-width, initial-scale=1.0, user-scalable=no'>\n";
+  htmlPage += "<title>PI4 Univesp</title>\n";
+
+  // CSS
+  htmlPage += "<style>html { font-family: Helvetica; display: inline-block; margin: 0px auto; text-align: center;}\n";
+  htmlPage += "body{margin-top: 50px;} h1 {color: #444444;margin: 50px auto 30px;} h3 {color: #444444;margin-bottom: 50px;}\n";
+  htmlPage += ".button {display: block;width: 120px;background-color: #3498db;border: none;color: white;padding: 13px 30px;text-decoration: none;font-size: 25px;margin: 0px auto 35px;cursor: pointer;border-radius: 4px;}\n";
+  htmlPage += ".button:hover {opacity: 0.5; transform: scale(1.1);}\n";
+  htmlPage += ".button-on {background-color: #3498db;}\n";
+  htmlPage += ".button-on:active {background-color: #2980b9;}\n";
+  htmlPage += ".button-off {background-color: #34495e;}\n";
+  htmlPage += ".button-off:hover {opacity: 0.5;}\n";
+  htmlPage += ".button-off:active {background-color: #2c3e50;}\n";
+  htmlPage += "p {font-size: 14px;color: #888;margin-bottom: 10px;}\n";
+  htmlPage += ".off {color: #445151; background-color: #ff8b8b;}\n";
+  htmlPage += ".on {color: #445151; background-color: #57ff67;}\n";
+  htmlPage += "</style>\n";
+
+  // Import the Chart function to use in JavaScript
+  htmlPage += " <script src='https://cdnjs.cloudflare.com/ajax/libs/Chart.js/2.9.4/Chart.js'></script>\n";
+
+  // JavaScript
+  htmlPage += "<script>\n";
+
+  // Read every DOM Content Loaded
+  htmlPage += "document.addEventListener('DOMContentLoaded', function() {\n";
+  htmlPage += "// the variable ctx will be previously created below\n";
+  htmlPage += "ctxVolt = document.getElementById('voltChart').getContext('2d');\n";
+  htmlPage += "ctxCurrent = document.getElementById('currentChart').getContext('2d');\n";
+  htmlPage += "ctxPower = document.getElementById('powerChart').getContext('2d');\n";
+  htmlPage += "});\n";
+
+  htmlPage += "let ctxVolt = '';\n";
+  htmlPage += "let ctxCurrent = '';\n";
+
+  htmlPage += "let arrayVolt = [];\n";
+  htmlPage += "let arrayCurrent = [];\n";
+  htmlPage += "let arrayPower = [];\n";
+
+  htmlPage += "let count = 0;\n";
+  htmlPage += "setInterval(drawChartVolt, 1000);\n";
+  htmlPage += "setInterval(drawChartCurrent, 1000);\n";
+  htmlPage += "setInterval(drawChartPower, 1000);\n";
+  htmlPage += "setInterval(incrementCount, 1000);\n";
+
+  // Function to draw Voltimeter Chart
+  htmlPage += "function drawChartVolt() {\n";
+  htmlPage += "fetch('/voltValue')\n";
+  htmlPage += ".then(response => response.json())\n";
+  htmlPage += ".then(data => {\n";
+  htmlPage += "let cord = {x: count, y: data};\n";
+  htmlPage += "arrayVolt.push(cord);\n";
+  htmlPage += "if (arrayVolt.length > 40) {arrayVolt.shift();}";
+  htmlPage += "draw_a_chart(arrayVolt, ctxVolt, 'Volts x Seconds', 'seconds', 'Volts');\n";
+  htmlPage += "});\n";
+  htmlPage += "}\n";
+
+  // Function to draw Amperimeter Chart
+  htmlPage += "function drawChartCurrent() {\n";
+  htmlPage += "fetch('/currentValueV3')\n";
+  htmlPage += ".then(response => response.json())\n";
+  htmlPage += ".then(data => {\n";
+  htmlPage += "let cord = {x: count, y: data};\n";
+  htmlPage += "arrayCurrent.push(cord);\n";
+  htmlPage += "if (arrayCurrent.length > 40) {arrayCurrent.shift();}";
+  htmlPage += "draw_a_chart(arrayCurrent, ctxCurrent, 'mA x Seconds', 'seconds', 'mA');\n";
+  htmlPage += "});\n";
+  htmlPage += "}\n";
+
+  // Function to draw Power Chart
+  htmlPage += "function drawChartPower() {\n";
+  htmlPage += "let value = 0;\n";
+  htmlPage += "if ((count > 5) && (count <= 40)) {;\n";
+  htmlPage += "value = (arrayVolt[count-5].y * arrayCurrent[count-5].y);\n";
+  htmlPage += "} else if (count > 40) {\n";
+  htmlPage += "value = (arrayVolt[arrayVolt.length - 1].y * arrayCurrent[arrayCurrent.length - 1].y);\n";
+  htmlPage += "}\n";
+  htmlPage += "let cord = {x: count, y: value};\n";
+  htmlPage += "arrayPower.push(cord);\n";
+  htmlPage += "if (arrayPower.length > 40) {arrayPower.shift();}";
+  htmlPage += "draw_a_chart(arrayPower, ctxPower, 'Watts x Seconds', 'seconds', 'Watts');\n";
+  htmlPage += "}\n";
+
+  // Function to increment the count
+  htmlPage += "function incrementCount() {\n";
+  htmlPage += "count++;\n";
+  htmlPage += "}\n";  
+
+  // Function to enable or disable the load
+  htmlPage += "function loadOnOff(loadNum) {\n";
+  htmlPage += "console.log('function loadOnOff has been called');\n\n";
+  htmlPage += "let status = document.querySelector(`#load${loadNum}status`);\n";
+  htmlPage += "let statusTitle = document.querySelector(`#load${loadNum}`);\n";
+  htmlPage += "let button = document.querySelector(`#load${loadNum}button`);\n\n";
+  htmlPage += "if (status.innerHTML == 0) {\n";
+  htmlPage += "statusTitle.innerHTML = `Load${loadNum} Status: <span class='on'>ON</span>`;\n";
+  htmlPage += "// Create new element\n";
+  htmlPage += "status = document.createElement('span');\n";
+  htmlPage += "status.id = `load${loadNum}status`;\n";
+  htmlPage += "status.hidden = true;\n";
+  htmlPage += "status.innerHTML = 1;\n\n";
+  htmlPage += "// Add element to DOM\n";
+  htmlPage += "statusTitle.append(status);\n\n";
+  htmlPage += "button.className = 'button button-off';\n";
+  htmlPage += "button.innerHTML = 'Turn OFF';\n";
+  htmlPage += "// Call the url to turn on the load\n";
+  htmlPage += "fetch(`/load${loadNum}on`)\n";
+  htmlPage += ".then(response => response.json())\n";
+  htmlPage += ".then(data => {\n";
+  htmlPage += "console.log(`fetch load${loadNum}on: ${JSON.stringify(data)}`);});\n";
+  htmlPage += "} else if (status.innerHTML == 1) {\n";
+  htmlPage += "statusTitle.innerHTML = `Load${loadNum} Status: <span class='off'>OFF</span>`;\n\n";
+  htmlPage += "// Create new element\n";
+  htmlPage += "status = document.createElement('span');";
+  htmlPage += "status.id = `load${loadNum}status`;\n";
+  htmlPage += "status.hidden = true;\n";
+  htmlPage += "status.innerHTML = 0;\n\n";
+  htmlPage += "// Add element to DOM\n";
+  htmlPage += "statusTitle.append(status);\n";
+  htmlPage += "button.className = 'button button-on';\n";
+  htmlPage += "button.innerHTML = 'Turn ON';\n\n";
+  htmlPage += "// Call the url to turn off the load\n";
+  htmlPage += "fetch(`/load${loadNum}off`)\n";
+  htmlPage += ".then(response => response.json())\n";
+  htmlPage += ".then(data => {console.log(`fetch load${loadNum}off: ${JSON.stringify(data)}`);});\n}\n}\n";
+
+  // Function to draw a chart
+  htmlPage += "function draw_a_chart(array, div, title, xlabel, ylabel) {\n";
+  htmlPage += "new Chart(div, {\n";
+  htmlPage += "type: 'scatter', animationEnabled: true, zoomEnabled: true,\n";
+  htmlPage += "data: {\n";
+  htmlPage += "datasets: [{label: title, pointRadius: 1, pointBackgroundColor: 'rgba(0,0,255,1)',\n";
+  htmlPage += "data: array, showLine: true, tension: 0, fill: false, borderColor: 'rgba(0,0,255,0.5)', borderWidth: 1}]},\n";
+  htmlPage += "options:{animation: false, pan: {enabled: true, mode: 'x',},\n";
+  htmlPage += "devicepixelratio: 10, responsive: true,\n";
+  htmlPage += "legend: {labels: {boxWidth: 0}},\n";
+  htmlPage += "scales: {xAxes: [{zoomX: true, ticks: {stepSize: 10,},\n";
+  htmlPage += "gridLines: {drawBorder: false}, scaleLabel: {display: true, labelString: xlabel},}],\n";
+  htmlPage += "yAxes: [{zoomY: true, ticks: {stepSize: 10,},\n";
+  htmlPage += "gridLines: {drawBorder: false,}, scaleLabel: {display: true, labelString: ylabel},}]},},});}\n";
+
+  // End of Script
+  htmlPage += "</script>";
+
+  // End of head
+  htmlPage +="</head>\n";
+
+  // Start Body
+  htmlPage +="<center><body>\n";
+  htmlPage += "<h1>PI4 Univesp 2025 - DRP03 - PJI410 Grupo 001</h1>\n";
+  htmlPage += "<h1>ESP32 Web Server</h1>\n";
+  htmlPage += "<h3>Using Client and Access Point Modes at the same time...</h3>\n";  
+  htmlPage += "<p id='load1'>Status da Tomada: <span class='off'>OFF</span><span id='load1status' hidden>0</span></p>\n";
+  htmlPage += "<p id='load1button' class='button button-on' onclick = 'loadOnOff(1);'>Turn ON</p>\n";
+  htmlPage += "<h1>Volts:</h1>\n";
+  htmlPage += "<div class=\"chart-container\" style=\"width: 75vw; max-width: 600px;\">\n";
+  htmlPage += "<canvas id=\"voltChart\"></canvas>\n";
+  htmlPage += "</div>\n";
+  htmlPage += "<h1>Corrente:</h1>\n";
+  htmlPage += "<div class=\"chart-container\" style=\"width: 75vw; max-width: 600px;\">\n";
+  htmlPage += "<canvas id=\"currentChart\"></canvas>\n";
+  htmlPage += "</div>\n";
+  htmlPage += "<h1>Consumo em Watts:</h1>\n";
+  htmlPage += "<div class=\"chart-container\" style=\"width: 75vw; max-width: 600px;\">\n";
+  htmlPage += "<canvas id=\"powerChart\"></canvas>\n";
+  htmlPage += "</div>\n";
+
+  // End of Body
+  htmlPage +="</body></center>\n";
+  // End of Page
+  htmlPage +="</html>\n";
+
+  return htmlPage;
+}
